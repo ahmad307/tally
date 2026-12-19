@@ -5,3 +5,4 @@
 - 2026-12-19 23:23 +02:00 - Added initial design doc
 - 2026-12-20 00:45 +02:00 - Added main system classes
 - 2026-12-20 01:30 +02:00 - Added main Ledger and Event logic and modules
+- 2026-12-20 01:56 +02:00 - Added remaining logic enhancements and simulation/play script.
