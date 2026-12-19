@@ -99,7 +99,7 @@ class DayClosed(Event):
 class RecordedEvent:
     """An event as it is stored in the ledger's history.
 
-    `sequence_number` is its position in the history, starting at 0.
+    `sequence_number` is its position in the history, starting at 1.
     `recorded_at` is the system time it was recorded.
     `idempotency_key` is an optional caller-chosen key that stops the same
     request from being recorded twice.
