@@ -13,6 +13,7 @@ from tally.errors import (
     HoldNotActiveError,
     InvalidAmountError,
     InvalidTransactionError,
+    SettlementAmountMismatchError,
     UnknownAccountError,
     UnknownTransactionError,
     ValueDateClosedError,
@@ -162,9 +163,14 @@ class Ledger:
         self.event_store.append(HoldPlaced(hold_id, account_id, amount, on_date, expiry_date))
         return hold_id
 
-    def capture(self, hold_id: HoldId, value_date: date) -> TransactionId:
-        """Use a hold in full: move its money out of the account. It can be captured up to its expiry day."""
+    def capture(self, hold_id: HoldId, settled_amount: Money, value_date: date) -> TransactionId:
+        """Settle a hold in full: move its money out of the account. It can be captured up to its expiry day.
+
+        `settled_amount` must equal the held amount; settling for a different amount is refused.
+        """
         hold = self._active_hold(hold_id)
+        if settled_amount != hold.amount:
+            raise SettlementAmountMismatchError(f"hold is for {hold.amount}, but settlement is for {settled_amount}")
         if value_date > hold.expiry_date:
             raise HoldNotActiveError(f"hold {hold_id} expires on {hold.expiry_date}")
         settlement_account_id = self.system_account(AccountType.SETTLEMENT, hold.amount.currency)
