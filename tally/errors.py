@@ -15,3 +15,23 @@ class UnknownAccountError(LookupError):
 
 class IdempotencyKeyConflictError(ValueError):
     """Raised when an idempotency key that was already used is sent again with a different event."""
+
+
+class UnknownTransactionError(LookupError):
+    """Raised when a transaction ID doesn't match any posted transaction."""
+
+
+class InvalidAmountError(ValueError):
+    """Raised when an amount is zero or negative where a positive amount is required."""
+
+
+class ValueDateClosedError(ValueError):
+    """Raised when a value date falls on or before a day that has already been closed."""
+
+
+class AuthorizationDeclinedError(Exception):
+    """Raised when an authorization would leave the available balance below zero."""
+
+
+class HoldNotActiveError(ValueError):
+    """Raised when a hold doesn't exist, or was already captured, released or expired."""
