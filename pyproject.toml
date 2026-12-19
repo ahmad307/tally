@@ -12,3 +12,6 @@ dependencies = []
 
 [tool.setuptools]
 packages = ["tally"]
+
+[tool.ruff]
+line-length = 120
