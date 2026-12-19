@@ -1,6 +1,7 @@
-"""The ledger: the operations used to open accounts, move money and reserve money."""
+"""The ledger: the operations used to open accounts, move money, reserve money and close days."""
 
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 from tally.accounts import Account, AccountId, AccountType
@@ -8,6 +9,7 @@ from tally.balances import Balances
 from tally.errors import (
     AuthorizationDeclinedError,
     CurrencyMismatchError,
+    DayCloseOutOfOrderError,
     HoldNotActiveError,
     InvalidAmountError,
     InvalidTransactionError,
@@ -21,9 +23,11 @@ from tally.events import (
     AuthorizationDeclined,
     DayClosed,
     HoldCaptured,
+    HoldExpired,
     HoldId,
     HoldPlaced,
     HoldReleased,
+    InterestAccrued,
     TransactionPosted,
 )
 from tally.exchange_rates import ExchangeRate, ExchangeRateProvider
@@ -32,6 +36,15 @@ from tally.transactions import AccountPosting, Transaction, TransactionId, Trans
 
 HOLD_DURATION_DAYS = 6
 """A hold expires at the close of the day this many days after it was placed."""
+
+OVERDRAFT_FEE = Money.from_amount("25.00", Currency.AED)
+"""Charged at the close of each day an account's balance is negative. Converted for BHD accounts."""
+
+DAILY_INTEREST_RATE = Decimal("0.0004")
+"""0.04% per day, earned on a positive closing balance."""
+
+INTEREST_CREDIT_DAY = 6
+"""The day of the account's life at whose close the noted interest is credited."""
 
 SYSTEM_ACCOUNT_TYPES = (
     AccountType.SETTLEMENT,
@@ -167,6 +180,79 @@ class Ledger:
         """Cancel a hold before it expires, freeing the reserved money."""
         self._active_hold(hold_id)
         self.event_store.append(HoldReleased(hold_id))
+
+    # -- closing the day -----------------------------------------------------
+
+    def close_day(self, account_id: AccountId, closed_date: date) -> None:
+        """Close one day for a customer account. Days are closed one by one, starting with the opening day.
+
+        In order: expire holds whose expiry day it is, work out the closing balance, charge the
+        overdraft fee if it's negative or note the day's interest if it's positive, credit the
+        noted interest at the end of Day 6, and record the day as closed.
+        """
+        account = self._customer_account(account_id)
+        self._require_next_day_to_close(account, closed_date)
+        self._expire_holds(account_id, closed_date)
+
+        day_number = account.day_number_on(closed_date)
+        closing_balance = self.balances.ledger_balance(account_id, closed_date)
+        if closing_balance.is_negative():
+            self._charge_overdraft_fee(account, closed_date)
+        elif closing_balance.is_positive() and day_number <= INTEREST_CREDIT_DAY:
+            interest_amount = closing_balance.multiplied_by(DAILY_INTEREST_RATE)
+            self.event_store.append(InterestAccrued(account_id, closed_date, closing_balance, interest_amount))
+
+        if day_number == INTEREST_CREDIT_DAY:
+            self._credit_noted_interest(account, closed_date)
+        self.event_store.append(DayClosed(account_id, closed_date, closing_balance))
+
+    def _require_next_day_to_close(self, account: Account, closed_date: date) -> None:
+        """Check that the date is the day after the last closed day, or the opening day if none was closed."""
+        last_closed_date = self._last_closed_date(account.account_id)
+        next_date = account.opened_at.date() if last_closed_date is None else last_closed_date + timedelta(days=1)
+        if closed_date != next_date:
+            raise DayCloseOutOfOrderError(f"the next day to close is {next_date}, not {closed_date}")
+
+    def _expire_holds(self, account_id: AccountId, closed_date: date) -> None:
+        """Expire the account's active holds whose expiry day is the day being closed."""
+        active_holds = self.balances.active_holds(account_id)
+        for recorded_event in self.event_store.read():
+            event = recorded_event.event
+            if isinstance(event, HoldPlaced) and event.hold_id in active_holds and event.expiry_date <= closed_date:
+                self.event_store.append(HoldExpired(event.hold_id, closed_date))
+
+    def _charge_overdraft_fee(self, account: Account, closed_date: date) -> None:
+        """Charge the overdraft fee, converted at the current rate if the account isn't in AED."""
+        fee = OVERDRAFT_FEE
+        exchange_rate = None
+        if account.currency is not OVERDRAFT_FEE.currency:
+            exchange_rate = self._exchange_rate_provider.get_rate(
+                OVERDRAFT_FEE.currency, account.currency, datetime.now(UTC)
+            )
+            fee = exchange_rate.convert(OVERDRAFT_FEE)
+        fee_income_account_id = self.system_account(AccountType.FEE_INCOME, account.currency)
+        self._record_transaction(
+            TransactionType.OVERDRAFT_FEE,
+            closed_date,
+            (AccountPosting(account.account_id, -fee), AccountPosting(fee_income_account_id, fee)),
+            exchange_rate,
+        )
+
+    def _credit_noted_interest(self, account: Account, closed_date: date) -> None:
+        """Credit the exact sum of the account's noted daily interest as one transaction."""
+        total_interest = Money.zero(account.currency)
+        for recorded_event in self.event_store.read():
+            event = recorded_event.event
+            if isinstance(event, InterestAccrued) and event.account_id == account.account_id:
+                total_interest = total_interest + event.interest_amount
+        if not total_interest.is_positive():
+            return
+        interest_expense_account_id = self.system_account(AccountType.INTEREST_EXPENSE, account.currency)
+        postings = (
+            AccountPosting(account.account_id, total_interest),
+            AccountPosting(interest_expense_account_id, -total_interest),
+        )
+        self._record_transaction(TransactionType.INTEREST, closed_date, postings)
 
     # -- helpers -------------------------------------------------------------
 

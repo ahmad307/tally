@@ -35,3 +35,7 @@ class AuthorizationDeclinedError(Exception):
 
 class HoldNotActiveError(ValueError):
     """Raised when a hold doesn't exist, or was already captured, released or expired."""
+
+
+class DayCloseOutOfOrderError(ValueError):
+    """Raised when a day is closed out of order: days are closed one by one, starting with the opening day."""
