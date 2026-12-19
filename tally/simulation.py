@@ -118,8 +118,9 @@ class LedgerSimulation:
         self._declined_authorizations: list[str] = []
 
     def run(self) -> None:
-        """Play every day of the window and print each day's report."""
+        """Play every day of the window: its events, then closing every account, then the day's report."""
         for day_number in range(1, self._days_in_window + 1):
+            day_date = self._first_day + timedelta(days=day_number - 1)
             errors: list[str] = []
             for event in self._events:
                 if event.processing_day != day_number:
@@ -129,135 +130,96 @@ class LedgerSimulation:
                 except LedgerError as error:
                     errors.append(f"{event.event_id}: {type(error).__name__}: {error}")
             for account_id in self._account_ids.values():
-                self.ledger.close_day(account_id, self._date_of(day_number))
-            self._print_day_report(day_number, errors)
-
-    # -- playing events ------------------------------------------------------
+                self.ledger.close_day(account_id, day_date)
+            self._print_day_report(day_number, day_date, errors)
 
     def _play(self, event: ScenarioEvent) -> None:
-        """Send one scenario event to the ledger. Ledger errors are left for the caller to report."""
+        """Send one scenario event to the ledger. Ledger errors are left for `run` to report."""
         account_id = self._account_ids[event.account_name]
-        value_date = self._date_of(event.value_day)
+        value_date = self._first_day + timedelta(days=event.value_day - 1)
 
-        if event.event_type is ScenarioEventType.CREDIT:
-            self._transaction_ids_by_event[event.event_id] = [
-                self.ledger.deposit(account_id, instalment, value_date) for instalment in self._instalments_of(event)
+        if event.event_type in (ScenarioEventType.CREDIT, ScenarioEventType.DEBIT):
+            assert event.amount is not None
+            move_money = self.ledger.deposit if event.event_type is ScenarioEventType.CREDIT else self.ledger.withdraw
+            # Split into equal instalments; any leftover fils go on the last ones.
+            base_minor_units, leftover = divmod(event.amount.minor_units, event.instalments)
+            instalments = [
+                Money(base_minor_units + (1 if index >= event.instalments - leftover else 0), event.amount.currency)
+                for index in range(event.instalments)
             ]
-        elif event.event_type is ScenarioEventType.DEBIT:
             self._transaction_ids_by_event[event.event_id] = [
-                self.ledger.withdraw(account_id, instalment, value_date) for instalment in self._instalments_of(event)
+                move_money(account_id, instalment, value_date) for instalment in instalments
             ]
+
         elif event.event_type is ScenarioEventType.AUTHORIZATION:
             assert event.amount is not None and event.reference is not None
             try:
-                self._hold_ids_by_authorization[event.reference] = self.ledger.authorize(
-                    account_id, event.amount, value_date
-                )
+                hold_id = self.ledger.authorize(account_id, event.amount, value_date)
             except AuthorizationDeclinedError:
                 self._declined_authorizations.append(event.reference)
                 raise
+            self._hold_ids_by_authorization[event.reference] = hold_id
+
         elif event.event_type is ScenarioEventType.SETTLEMENT:
             assert event.amount is not None and event.reference is not None
-            hold_id = self._hold_ids_by_authorization.get(event.reference)
-            if hold_id is None:
+            if event.reference not in self._hold_ids_by_authorization:
                 raise HoldNotActiveError(f"{event.reference} has no preceding authorization")
+            hold_id = self._hold_ids_by_authorization[event.reference]
             self._transaction_ids_by_event[event.event_id] = [self.ledger.capture(hold_id, event.amount, value_date)]
+
         elif event.event_type is ScenarioEventType.REVERSAL:
             assert event.reference is not None
-            original_transaction_ids = self._transaction_ids_by_event.get(event.reference)
-            if not original_transaction_ids:
+            if event.reference not in self._transaction_ids_by_event:
                 raise UnknownTransactionError(f"{event.reference} was never posted, so there is nothing to reverse")
             self._transaction_ids_by_event[event.event_id] = [
-                self.ledger.reverse(transaction_id, value_date) for transaction_id in original_transaction_ids
+                self.ledger.reverse(transaction_id, value_date)
+                for transaction_id in self._transaction_ids_by_event[event.reference]
             ]
 
-    def _instalments_of(self, event: ScenarioEvent) -> list[Money]:
-        """Split the event's amount into equal instalments; any leftover fils go on the last ones."""
-        assert event.amount is not None
-        base_minor_units, leftover = divmod(event.amount.minor_units, event.instalments)
-        return [
-            Money(base_minor_units + (1 if index >= event.instalments - leftover else 0), event.amount.currency)
-            for index in range(event.instalments)
-        ]
+    def _print_day_report(self, day_number: int, day_date: date, errors: list[str]) -> None:
+        """Print the day's closing balances, fees, interest credited, authorization states and errors.
 
-    def _date_of(self, day_number: int) -> date:
-        """Return the calendar date of a day in the window. Day 1 is the first day."""
-        return self._first_day + timedelta(days=day_number - 1)
-
-    # -- reporting -----------------------------------------------------------
-
-    def _print_day_report(self, day_number: int, errors: list[str]) -> None:
-        """Print the day's closing balances, fees, interest credited, authorization states and errors."""
-        day_date = self._date_of(day_number)
-        print(f"\n=== Day {day_number} ({day_date}) ===")
-
-        print("Closing ledger balance:")
-        for account_name, account_id in self._account_ids.items():
-            print(f"  {account_name}: {self._closing_balance(account_id, day_date)}")
-
-        self._print_list("Fee assessments:", self._customer_postings(TransactionType.OVERDRAFT_FEE, day_date))
-        interest_credited = self._customer_postings(TransactionType.INTEREST, day_date)
-        if interest_credited:
-            self._print_list("Interest credited:", interest_credited)
-        self._print_list("Authorization states:", self._authorization_states())
-        self._print_list("Errors:", errors)
-
-    @staticmethod
-    def _print_list(heading: str, lines: list[str]) -> None:
-        """Print a heading followed by its lines, or 'none' if there are no lines."""
-        print(heading if lines else f"{heading} none")
-        for line in lines:
-            print(f"  {line}")
-
-    def _closing_balance(self, account_id: AccountId, day_date: date) -> Money:
-        """Return the closing balance recorded when the account's day was closed."""
-        for recorded_event in self.ledger.event_store.read():
-            event = recorded_event.event
-            if isinstance(event, DayClosed) and event.account_id == account_id and event.closed_date == day_date:
-                return event.closing_balance
-        raise LookupError(f"day {day_date} wasn't closed for {account_id}")
-
-    def _customer_postings(self, transaction_type: TransactionType, day_date: date) -> list[str]:
-        """Describe the scenario accounts' postings of one transaction type dated on the given day."""
+        Everything is gathered in one pass over the recorded events.
+        """
         account_names = {account_id: account_name for account_name, account_id in self._account_ids.items()}
-        lines = []
+        closing_balances: list[str] = []
+        fees: list[str] = []
+        interest_credited: list[str] = []
+        hold_amounts: dict[HoldId, Money] = {}
+        hold_states: dict[HoldId, str] = {}
+
         for recorded_event in self.ledger.event_store.read():
             event = recorded_event.event
-            if not isinstance(event, TransactionPosted):
-                continue
-            transaction = event.transaction
-            if transaction.transaction_type is not transaction_type or transaction.value_date != day_date:
-                continue
-            for posting in transaction.postings:
-                if posting.account_id in account_names:
-                    lines.append(f"{account_names[posting.account_id]}: {posting.amount}")
-        return lines
+            if isinstance(event, DayClosed) and event.closed_date == day_date and event.account_id in account_names:
+                closing_balances.append(f"{account_names[event.account_id]}: {event.closing_balance}")
+            elif isinstance(event, TransactionPosted) and event.transaction.value_date == day_date:
+                transaction_type = event.transaction.transaction_type
+                lines = {TransactionType.OVERDRAFT_FEE: fees, TransactionType.INTEREST: interest_credited}
+                for posting in event.transaction.postings:
+                    if transaction_type in lines and posting.account_id in account_names:
+                        lines[transaction_type].append(f"{account_names[posting.account_id]}: {posting.amount}")
+            elif isinstance(event, HoldPlaced):
+                hold_amounts[event.hold_id] = event.amount
+                hold_states[event.hold_id] = "active"
+            elif isinstance(event, (HoldCaptured, HoldReleased, HoldExpired)):
+                hold_states[event.hold_id] = {HoldCaptured: "captured", HoldReleased: "released"}.get(
+                    type(event), "expired"
+                )
 
-    def _authorization_states(self) -> list[str]:
-        """Describe each authorization seen so far: declined, active, captured, released or expired."""
-        lines = [f"{authorization}: declined" for authorization in self._declined_authorizations]
-        for authorization, hold_id in self._hold_ids_by_authorization.items():
-            held_amount, state = self._hold_state(hold_id)
-            lines.append(f"{authorization}: {state} ({held_amount})")
-        return lines
+        authorization_states = [f"{name}: declined" for name in self._declined_authorizations] + [
+            f"{name}: {hold_states[hold_id]} ({hold_amounts[hold_id]})"
+            for name, hold_id in self._hold_ids_by_authorization.items()
+        ]
+        sections = [("Closing ledger balance:", closing_balances), ("Fee assessments:", fees)]
+        if interest_credited:
+            sections.append(("Interest credited:", interest_credited))
+        sections += [("Authorization states:", authorization_states), ("Errors:", errors)]
 
-    def _hold_state(self, hold_id: HoldId) -> tuple[Money, str]:
-        """Return a hold's amount and its current state, read from the recorded events."""
-        held_amount: Money | None = None
-        state = "active"
-        for recorded_event in self.ledger.event_store.read():
-            event = recorded_event.event
-            if isinstance(event, HoldPlaced) and event.hold_id == hold_id:
-                held_amount = event.amount
-            elif isinstance(event, HoldCaptured) and event.hold_id == hold_id:
-                state = "captured"
-            elif isinstance(event, HoldReleased) and event.hold_id == hold_id:
-                state = "released"
-            elif isinstance(event, HoldExpired) and event.hold_id == hold_id:
-                state = "expired"
-        assert held_amount is not None
-        return held_amount, state
-
+        print(f"\n=== Day {day_number} ({day_date}) ===")
+        for heading, lines in sections:
+            print(heading if lines else f"{heading} none")
+            for line in lines:
+                print(f"  {line}")
 
 if __name__ == "__main__":
     LedgerSimulation(SCENARIO_EVENTS, SCENARIO_ACCOUNTS, first_day=date(2026, 1, 1)).run()
