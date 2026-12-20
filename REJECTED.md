@@ -2,6 +2,17 @@
 
 The criteria Tally does not match, and why. See [DESIGN.md](DESIGN.md) for the rules the system follows.
 
+## Abandoned approach: rejecting backdated entries
+
+At first, Tally rejected any transaction dated on or before a day that had already been closed. A closed day was
+treated as final, so a late-arriving debit dated in the past was refused, any overdraft fee it would have caused was
+never charged, and a later reversal of it had nothing to undo.
+
+This was dropped because the scenario events have to be replayed one by one, in order, as they arrive. Events can
+arrive after the day they belong to, and the spec counts every entry with a value date on or before a day toward
+that day's closing balance. So closed days stay open to backdated entries: a late debit is accepted, the earlier day
+it belongs to can turn negative, and the fee that day owes is charged late, dated that day.
+
 ## "The Day 4 settlement of Auth-A must be accepted."
 
 Auth-A holds AED 200.00, but E5 settles it for AED 185.00. Tally only settles a hold for exactly the amount it
