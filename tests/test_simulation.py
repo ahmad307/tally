@@ -28,6 +28,12 @@ class TestRun:
         output = run_scenario(capsys)
         assert output.count("ACC-001: -25.00 AED (for Day 2)") == 1
 
+    def test_plays_e10_late_on_day_six_because_it_is_listed_after_e9(self, capsys: pytest.CaptureFixture[str]) -> None:
+        output = run_scenario(capsys)
+        day_five_report = output.split("=== Day 5 ")[1].split("=== Day 6 ")[0]
+        assert "ACC-002: 0.000 BHD" in day_five_report
+        assert "ACC-002: 0.008 BHD (for Day 6)" in output  # interest still counts Days 5 and 6
+
     def test_reports_closing_balances_and_day_six_interest(self, capsys: pytest.CaptureFixture[str]) -> None:
         output = run_scenario(capsys)
         assert "ACC-001: 5.00 AED" in output

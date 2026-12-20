@@ -12,11 +12,14 @@ It needs only Python 3.14 and no installed packages. From the project root:
 python3 -m tally.simulation
 ```
 
-The events are defined in `SCENARIO_EVENTS` in [tally/simulation.py](tally/simulation.py). Each day, the simulation:
+The events are defined in `SCENARIO_EVENTS` in [tally/simulation.py](tally/simulation.py). They're replayed strictly in
+the order they're listed:
 
-1. plays that day's events in the order they're listed;
-2. closes the day for every account (this expires holds, charges fees, and notes or credits interest);
-3. prints the day's report.
+1. Each event is played on its day. An event listed after a later day's event arrives late and is played on the
+   current day instead.
+2. When the next event belongs to a later day, the current day is closed for every account (this expires holds,
+   charges fees, and credits interest on Day 6) and its report is printed.
+3. After the last event, the remaining days of the window are closed the same way.
 
 ## Reading the output
 

@@ -91,10 +91,10 @@ class FixedExchangeRateProvider:
 
 
 class LedgerSimulation:
-    """Plays scenario events against a new ledger and prints a report at the end of each day.
+    """Replays scenario events against a new ledger, strictly in list order, and prints a report for each day.
 
-    Each day, the events processed that day are played in order, every account's day is closed,
-    and then the day's closing balances, fees, authorization states and errors are printed.
+    When the next event belongs to a later day, the current day is closed for every account and its
+    closing balances, fees, authorization states and errors are printed.
     """
 
     def __init__(
@@ -118,21 +118,29 @@ class LedgerSimulation:
         self._declined_authorizations: list[str] = []
 
     def run(self) -> None:
-        """Play every day of the window: its events, then closing every account, then the day's report."""
-        for day_number in range(1, self._days_in_window + 1):
-            day_date = self._first_day + timedelta(days=day_number - 1)
+        """Replay the events strictly in list order, closing each day once the stream moves past it.
+
+        An event whose day was already closed arrives late, so it's played on the current day.
+        After the last event, the remaining days of the window are closed.
+        """
+        current_day = 1
+        first_sequence_number_of_day = len(self.ledger.event_store) + 1
+        errors: list[str] = []
+        for event in self._events:
+            while current_day < min(event.processing_day, self._days_in_window):
+                self._close_and_report_day(current_day, first_sequence_number_of_day, errors)
+                current_day += 1
+                first_sequence_number_of_day = len(self.ledger.event_store) + 1
+                errors = []
+            try:
+                self._play(event)
+            except LedgerError as error:
+                errors.append(f"{event.event_id}: {type(error).__name__}: {error}")
+        while current_day <= self._days_in_window:
+            self._close_and_report_day(current_day, first_sequence_number_of_day, errors)
+            current_day += 1
             first_sequence_number_of_day = len(self.ledger.event_store) + 1
-            errors: list[str] = []
-            for event in self._events:
-                if event.processing_day != day_number:
-                    continue
-                try:
-                    self._play(event)
-                except LedgerError as error:
-                    errors.append(f"{event.event_id}: {type(error).__name__}: {error}")
-            for account_id in self._account_ids.values():
-                self.ledger.close_day(account_id, day_date)
-            self._print_day_report(day_number, day_date, first_sequence_number_of_day, errors)
+            errors = []
 
     def _play(self, event: ScenarioEvent) -> None:
         """Send one scenario event to the ledger. Ledger errors are left for `run` to report."""
@@ -177,15 +185,17 @@ class LedgerSimulation:
                 for transaction_id in self._transaction_ids_by_event[event.reference]
             ]
 
-    def _print_day_report(
-        self, day_number: int, day_date: date, first_sequence_number_of_day: int, errors: list[str]
-    ) -> None:
-        """Print the day's closing balances, fees, interest credited, authorization states and errors.
+    def _close_and_report_day(self, day_number: int, first_sequence_number_of_day: int, errors: list[str]) -> None:
+        """Close the day for every account, then print its closing balances, fees, interest, authorizations and errors.
 
         Fees and interest are the ones recorded today, from `first_sequence_number_of_day` on. A fee
         can be for an earlier day when a backdated entry turned that day negative.
         Everything is gathered in one pass over the recorded events.
         """
+        day_date = self._first_day + timedelta(days=day_number - 1)
+        for account_id in self._account_ids.values():
+            self.ledger.close_day(account_id, day_date)
+
         account_names = {account_id: account_name for account_name, account_id in self._account_ids.items()}
         closing_balances: list[str] = []
         fees: list[str] = []
