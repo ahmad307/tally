@@ -6,3 +6,5 @@
 - 2026-12-20 00:45 +02:00 - Added main system classes
 - 2026-12-20 01:30 +02:00 - Added main Ledger and Event logic and modules
 - 2026-12-20 01:56 +02:00 - Added remaining logic enhancements and simulation/play script.
+- 2026-12-20 02:05 +02:00 - Realized entries with old value_date are generally accepted in ledger systems and started a system refactor based on that.
+- 2026-12-20 02:37 +02:00 - Refactored system to accept entries with old value dates.

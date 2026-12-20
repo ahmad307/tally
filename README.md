@@ -38,8 +38,8 @@ Errors:
 | Section | Meaning |
 |---|---|
 | **Closing ledger balance** | Each account's balance at the close of the day, counting every transaction dated that day or earlier. Holds are not subtracted. |
-| **Fee assessments** | Overdraft fees charged at the close of the day (AED 25.00, converted for BHD accounts), shown as negative amounts. `none` if no account closed negative. |
-| **Interest credited** | Only appears on Day 6, when each account receives the sum of its daily interest. The credit counts from Day 7, so it isn't in Day 6's closing balance. |
+| **Fee assessments** | Overdraft fees charged at the close of the day (AED 25.00, converted for BHD accounts), shown as negative amounts. `(for Day N)` is the day the fee is for: a backdated entry can turn an earlier day negative, and that day's fee is then charged late. `none` if no fee was charged. |
+| **Interest credited** | Only appears on Day 6, when each account receives the sum of its daily interest, worked out from each day's final balance. The credit counts from Day 7, so it isn't in Day 6's closing balance. |
 | **Authorization states** | Every authorization so far, with its held amount. `active` holds still reserve money; the others are `captured`, `released`, `expired` or `declined`. |
 | **Errors** | Events the ledger refused that day, as `event: error type: reason`. A refused event changes nothing. |
 

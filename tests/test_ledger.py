@@ -15,7 +15,6 @@ from tally.errors import (
     SettlementAmountMismatchError,
     UnknownAccountError,
     UnknownTransactionError,
-    ValueDateClosedError,
 )
 from tally.events import AuthorizationDeclined, DayClosed, HoldId, HoldPlaced, TransactionPosted
 from tally.ledger import Ledger
@@ -57,12 +56,12 @@ class TestDeposit:
         with pytest.raises(UnknownAccountError):
             ledger.deposit(ledger.system_account(AccountType.SETTLEMENT, Currency.AED), aed("1"), day(1))
 
-    def test_rejects_a_value_date_in_a_closed_day(self) -> None:
+    def test_accepts_a_backdated_value_date_on_a_day_that_was_already_closed(self) -> None:
         ledger = new_ledger()
         account_id = ledger.open_account(Currency.AED, OPENED_AT)
         ledger.close_day(account_id, day(1))
-        with pytest.raises(ValueDateClosedError):
-            ledger.deposit(account_id, aed("1"), day(1))
+        ledger.deposit(account_id, aed("1"), day(1))
+        assert ledger.balances.ledger_balance(account_id, day(1)) == aed("1")
 
 
 class TestWithdraw:
@@ -255,6 +254,31 @@ class TestCloseDay:
         assert ledger.balances.active_holds(account_id) != {}
         ledger.close_day(account_id, day(7))
         assert ledger.balances.active_holds(account_id) == {}
+
+    def test_charges_a_late_fee_dated_on_an_earlier_day_a_backdated_debit_turned_negative(self) -> None:
+        ledger = new_ledger()
+        account_id = ledger.open_account(Currency.AED, OPENED_AT)
+        ledger.deposit(account_id, aed("100"), day(1))
+        close_days(ledger, account_id, through_day=2)
+        ledger.withdraw(account_id, aed("150"), day(1))
+        ledger.close_day(account_id, day(3))
+        assert ledger.balances.ledger_balance(account_id, day(1)) == -aed("75")  # -50 and one fee for Day 1
+
+    def test_charges_a_day_at_most_once_even_if_it_stays_negative(self) -> None:
+        ledger = new_ledger()
+        account_id = ledger.open_account(Currency.AED, OPENED_AT)
+        ledger.withdraw(account_id, aed("10"), day(1))
+        close_days(ledger, account_id, through_day=3)
+        assert ledger.balances.ledger_balance(account_id, day(1)) == -aed("35")
+        assert ledger.balances.ledger_balance(account_id, day(3)) == -aed("85")  # three fees, one per day
+
+    def test_counts_backdated_entries_in_the_interest_for_the_day_they_belong_to(self) -> None:
+        ledger = new_ledger()
+        account_id = ledger.open_account(Currency.AED, OPENED_AT)
+        close_days(ledger, account_id, through_day=5)
+        ledger.deposit(account_id, aed("1000"), day(1))
+        ledger.close_day(account_id, day(6))
+        assert ledger.balances.ledger_balance(account_id, day(6)) == aed("1002.40")  # 6 x 0.40
 
     def test_rejects_closing_days_out_of_order(self) -> None:
         ledger = new_ledger()

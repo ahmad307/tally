@@ -21,11 +21,16 @@ class TestRun:
         output = run_scenario(capsys)
         assert "E5: SettlementAmountMismatchError" in output
         assert "E6: HoldNotActiveError" in output
-        assert "E7: ValueDateClosedError" in output
-        assert "E9: UnknownTransactionError" in output
+        assert "E8: AuthorizationDeclinedError" in output
+        assert "E7:" not in output and "E9:" not in output
+
+    def test_reports_one_late_fee_for_day_two_after_the_backdated_e7(self, capsys: pytest.CaptureFixture[str]) -> None:
+        output = run_scenario(capsys)
+        assert output.count("ACC-001: -25.00 AED (for Day 2)") == 1
 
     def test_reports_closing_balances_and_day_six_interest(self, capsys: pytest.CaptureFixture[str]) -> None:
         output = run_scenario(capsys)
-        assert "ACC-001: 650.00 AED" in output
+        assert "ACC-001: 5.00 AED" in output
+        assert "ACC-001: 625.00 AED" in output
         assert "ACC-002: 10.000 BHD" in output
-        assert "ACC-001: 1.24 AED" in output
+        assert "ACC-001: 1.19 AED (for Day 6)" in output

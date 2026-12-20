@@ -121,6 +121,7 @@ class LedgerSimulation:
         """Play every day of the window: its events, then closing every account, then the day's report."""
         for day_number in range(1, self._days_in_window + 1):
             day_date = self._first_day + timedelta(days=day_number - 1)
+            first_sequence_number_of_day = len(self.ledger.event_store) + 1
             errors: list[str] = []
             for event in self._events:
                 if event.processing_day != day_number:
@@ -131,7 +132,7 @@ class LedgerSimulation:
                     errors.append(f"{event.event_id}: {type(error).__name__}: {error}")
             for account_id in self._account_ids.values():
                 self.ledger.close_day(account_id, day_date)
-            self._print_day_report(day_number, day_date, errors)
+            self._print_day_report(day_number, day_date, first_sequence_number_of_day, errors)
 
     def _play(self, event: ScenarioEvent) -> None:
         """Send one scenario event to the ledger. Ledger errors are left for `run` to report."""
@@ -176,9 +177,13 @@ class LedgerSimulation:
                 for transaction_id in self._transaction_ids_by_event[event.reference]
             ]
 
-    def _print_day_report(self, day_number: int, day_date: date, errors: list[str]) -> None:
+    def _print_day_report(
+        self, day_number: int, day_date: date, first_sequence_number_of_day: int, errors: list[str]
+    ) -> None:
         """Print the day's closing balances, fees, interest credited, authorization states and errors.
 
+        Fees and interest are the ones recorded today, from `first_sequence_number_of_day` on. A fee
+        can be for an earlier day when a backdated entry turned that day negative.
         Everything is gathered in one pass over the recorded events.
         """
         account_names = {account_id: account_name for account_name, account_id in self._account_ids.items()}
@@ -192,12 +197,16 @@ class LedgerSimulation:
             event = recorded_event.event
             if isinstance(event, DayClosed) and event.closed_date == day_date and event.account_id in account_names:
                 closing_balances.append(f"{account_names[event.account_id]}: {event.closing_balance}")
-            elif isinstance(event, TransactionPosted) and event.transaction.value_date == day_date:
+            elif isinstance(event, TransactionPosted) and (
+                recorded_event.sequence_number >= first_sequence_number_of_day
+            ):
                 transaction_type = event.transaction.transaction_type
                 lines = {TransactionType.OVERDRAFT_FEE: fees, TransactionType.INTEREST: interest_credited}
+                value_day_number = (event.transaction.value_date - self._first_day).days + 1
                 for posting in event.transaction.postings:
                     if transaction_type in lines and posting.account_id in account_names:
-                        lines[transaction_type].append(f"{account_names[posting.account_id]}: {posting.amount}")
+                        account_name = account_names[posting.account_id]
+                        lines[transaction_type].append(f"{account_name}: {posting.amount} (for Day {value_day_number})")
             elif isinstance(event, HoldPlaced):
                 hold_amounts[event.hold_id] = event.amount
                 hold_states[event.hold_id] = "active"

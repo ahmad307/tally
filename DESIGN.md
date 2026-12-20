@@ -17,7 +17,7 @@ The following are the assumptions upon which the system was built.
 - Every transaction balances: money leaving one account enters another.
 
 ## Dates
-- A transaction dated on or before a day that has already been closed is rejected.
+- Transactions may be backdated: a value date on a day that has already been closed is accepted.
 - Transactions dated in the future are allowed.
 
 ## Currency conversion
@@ -26,15 +26,17 @@ The following are the assumptions upon which the system was built.
 - The rate used is saved with the transaction.
 
 ## Overdraft fee
-- At the close of each day, any account whose balance is negative is charged AED 25.00, dated that day.
-- The balance counts every transaction dated that day or earlier.
+- At the close of each day, every day so far is checked. Any day whose balance is negative and that hasn't been
+  charged yet is charged AED 25.00, dated that day. So a backdated entry can lead to a late fee for an earlier day.
+- The balance counts every transaction dated that day or earlier, including earlier fees.
+- A fee, once charged, stays even if the entry that caused it is later reversed.
 - BHD accounts pay the AED 25.00 converted at the rate when the day is closed.
 - The fee is charged again every day the account stays negative.
 
 ## Interest
 - 0.04% per day on a positive closing balance. Negative balances earn nothing.
-- Each day's interest is rounded and noted, but not paid yet.
-- At the end of Day 6, the noted amounts are paid as one credit that equals their exact sum.
+- At the end of Day 6, each day's interest is worked out from that day's balance (counting backdated entries),
+  rounded and noted. The noted amounts are then paid as one credit that equals their exact sum.
 - That credit counts toward the balance from Day 7, not Day 6.
 
 ## Authorizations (holds)

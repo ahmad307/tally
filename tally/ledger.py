@@ -16,7 +16,6 @@ from tally.errors import (
     SettlementAmountMismatchError,
     UnknownAccountError,
     UnknownTransactionError,
-    ValueDateClosedError,
 )
 from tally.event_store import EventStore
 from tally.events import (
@@ -152,7 +151,6 @@ class Ledger:
         available balance would fall below zero.
         """
         self._require_valid_amount(account_id, amount)
-        self._require_open_date(account_id, on_date)
         available_balance = self.balances.available_balance(account_id, on_date)
         if (available_balance - amount).is_negative():
             self.event_store.append(AuthorizationDeclined(account_id, amount, available_balance, on_date))
@@ -192,25 +190,42 @@ class Ledger:
     def close_day(self, account_id: AccountId, closed_date: date) -> None:
         """Close one day for a customer account. Days are closed one by one, starting with the opening day.
 
-        In order: expire holds whose expiry day it is, work out the closing balance, charge the
-        overdraft fee if it's negative or note the day's interest if it's positive, credit the
-        noted interest at the end of Day 6, and record the day as closed.
+        In order: expire holds whose expiry day it is, charge any overdraft fee still owed for this day
+        or an earlier one (a backdated entry can turn an earlier day negative), work out the closing
+        balance, and at the end of Day 6 note each day's interest and credit their sum. Then record
+        the day as closed.
         """
         account = self._customer_account(account_id)
         self._require_next_day_to_close(account, closed_date)
         self._expire_holds(account_id, closed_date)
-
-        day_number = account.day_number_on(closed_date)
+        self._charge_owed_overdraft_fees(account, closed_date)
         closing_balance = self.balances.ledger_balance(account_id, closed_date)
-        if closing_balance.is_negative():
-            self._charge_overdraft_fee(account, closed_date)
-        elif closing_balance.is_positive() and day_number <= INTEREST_CREDIT_DAY:
-            interest_amount = closing_balance.multiplied_by(DAILY_INTEREST_RATE)
-            self.event_store.append(InterestAccrued(account_id, closed_date, closing_balance, interest_amount))
-
-        if day_number == INTEREST_CREDIT_DAY:
-            self._credit_noted_interest(account, closed_date)
+        if account.day_number_on(closed_date) == INTEREST_CREDIT_DAY:
+            self._accrue_and_credit_interest(account, closed_date)
         self.event_store.append(DayClosed(account_id, closed_date, closing_balance))
+
+    def _charge_owed_overdraft_fees(self, account: Account, closed_date: date) -> None:
+        """Charge one overdraft fee for each day so far that closes negative and hasn't been charged yet.
+
+        Days are checked from the opening day forward, so a fee dated on one day counts toward the next.
+        """
+        charged_dates = self._overdraft_fee_dates(account.account_id)
+        checked_date = account.opened_at.date()
+        while checked_date <= closed_date:
+            balance = self.balances.ledger_balance(account.account_id, checked_date)
+            if checked_date not in charged_dates and balance.is_negative():
+                self._charge_overdraft_fee(account, checked_date)
+            checked_date += timedelta(days=1)
+
+    def _overdraft_fee_dates(self, account_id: AccountId) -> set[date]:
+        """Return the days the account has already been charged an overdraft fee for."""
+        return {
+            recorded_event.event.transaction.value_date
+            for recorded_event in self.event_store.read()
+            if isinstance(recorded_event.event, TransactionPosted)
+            and recorded_event.event.transaction.transaction_type is TransactionType.OVERDRAFT_FEE
+            and recorded_event.event.transaction.postings_for_account(account_id)
+        }
 
     def _require_next_day_to_close(self, account: Account, closed_date: date) -> None:
         """Check that the date is the day after the last closed day, or the opening day if none was closed."""
@@ -227,8 +242,8 @@ class Ledger:
             if isinstance(event, HoldPlaced) and event.hold_id in active_holds and event.expiry_date <= closed_date:
                 self.event_store.append(HoldExpired(event.hold_id, closed_date))
 
-    def _charge_overdraft_fee(self, account: Account, closed_date: date) -> None:
-        """Charge the overdraft fee, converted at the current rate if the account isn't in AED."""
+    def _charge_overdraft_fee(self, account: Account, fee_date: date) -> None:
+        """Charge the overdraft fee dated `fee_date`, converted at the current rate if the account isn't in AED."""
         fee = OVERDRAFT_FEE
         exchange_rate = None
         if account.currency is not OVERDRAFT_FEE.currency:
@@ -239,18 +254,27 @@ class Ledger:
         fee_income_account_id = self.system_account(AccountType.FEE_INCOME, account.currency)
         self._record_transaction(
             TransactionType.OVERDRAFT_FEE,
-            closed_date,
+            fee_date,
             (AccountPosting(account.account_id, -fee), AccountPosting(fee_income_account_id, fee)),
             exchange_rate,
         )
 
-    def _credit_noted_interest(self, account: Account, closed_date: date) -> None:
-        """Credit the exact sum of the account's noted daily interest as one transaction."""
+    def _accrue_and_credit_interest(self, account: Account, closed_date: date) -> None:
+        """Note each day's rounded interest on its positive closing balance, then credit their exact sum.
+
+        Balances are read now, at the end of Day 6, so backdated entries are counted on the day they belong to.
+        """
         total_interest = Money.zero(account.currency)
-        for recorded_event in self.event_store.read():
-            event = recorded_event.event
-            if isinstance(event, InterestAccrued) and event.account_id == account.account_id:
-                total_interest = total_interest + event.interest_amount
+        accrual_date = account.opened_at.date()
+        while accrual_date <= closed_date:
+            closing_balance = self.balances.ledger_balance(account.account_id, accrual_date)
+            if closing_balance.is_positive():
+                interest_amount = closing_balance.multiplied_by(DAILY_INTEREST_RATE)
+                self.event_store.append(
+                    InterestAccrued(account.account_id, accrual_date, closing_balance, interest_amount)
+                )
+                total_interest = total_interest + interest_amount
+            accrual_date += timedelta(days=1)
         if not total_interest.is_positive():
             return
         interest_expense_account_id = self.system_account(AccountType.INTEREST_EXPENSE, account.currency)
@@ -281,9 +305,7 @@ class Ledger:
         return transaction.transaction_id
 
     def _record_event(self, transaction: Transaction) -> None:
-        """Record a transaction, unless its value date falls in a closed day of any account it touches."""
-        for posting in transaction.postings:
-            self._require_open_date(posting.account_id, transaction.value_date)
+        """Record a transaction. Its value date may fall on a day that was already closed (backdating)."""
         self.event_store.append(event=TransactionPosted(transaction))
 
     def _customer_account(self, account_id: AccountId) -> Account:
@@ -300,12 +322,6 @@ class Ledger:
             raise InvalidAmountError(f"amount must be above zero, got {amount}")
         if amount.currency is not account.currency:
             raise CurrencyMismatchError(f"account {account_id} uses {account.currency}, not {amount.currency}")
-
-    def _require_open_date(self, account_id: AccountId, value_date: date) -> None:
-        """Check that the date comes after the last day closed for the account."""
-        last_closed_date = self._last_closed_date(account_id)
-        if last_closed_date is not None and value_date <= last_closed_date:
-            raise ValueDateClosedError(f"{value_date} is on or before {last_closed_date}, the last closed day")
 
     def _last_closed_date(self, account_id: AccountId) -> date | None:
         """Return the most recent day closed for the account, or None if no day was closed yet."""

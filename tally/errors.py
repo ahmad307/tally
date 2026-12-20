@@ -29,9 +29,6 @@ class InvalidAmountError(LedgerError, ValueError):
     """Raised when an amount is zero or negative where a positive amount is required."""
 
 
-class ValueDateClosedError(LedgerError, ValueError):
-    """Raised when a value date falls on or before a day that has already been closed."""
-
 
 class AuthorizationDeclinedError(LedgerError):
     """Raised when an authorization would leave the available balance below zero."""
