@@ -10,8 +10,15 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = []
 
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
 [tool.setuptools]
 packages = ["tally"]
 
 [tool.ruff]
 line-length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
