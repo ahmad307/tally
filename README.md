@@ -56,6 +56,13 @@ env/bin/pip install -e ".[dev]"
 env/bin/pytest
 ```
 
+### Failing testcase
+One test is expected to fail, so the run ends with `1 xfailed`:
+`TestCapture::test_settles_a_hold_for_less_than_the_held_amount_and_frees_the_rest` in
+[tests/test_ledger.py](tests/test_ledger.py). It tries to settle a hold for less than it reserved, which the design
+refuses (see [REJECTED.md](REJECTED.md)). If partial captures are ever allowed, the test passes and the suite fails
+until its `xfail` marker is removed.
+
 ## Project structure
 
 ```text

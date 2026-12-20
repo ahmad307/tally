@@ -179,6 +179,17 @@ class TestCapture:
         with pytest.raises(SettlementAmountMismatchError):
             ledger.capture(hold_id, aed("35"), day(2))
 
+    @pytest.mark.xfail(
+        raises=SettlementAmountMismatchError,
+        strict=True,
+        reason="The design only allows full captures; see REJECTED.md",
+    )
+    def test_settles_a_hold_for_less_than_the_held_amount_and_frees_the_rest(self) -> None:
+        ledger, account_id, hold_id = ledger_with_hold()
+        ledger.capture(hold_id, aed("35"), day(2))
+        assert ledger.balances.ledger_balance(account_id, day(2)) == aed("65")
+        assert ledger.balances.available_balance(account_id, day(2)) == aed("65")
+
     def test_rejects_capturing_after_the_expiry_day(self) -> None:
         ledger, _, hold_id = ledger_with_hold()
         with pytest.raises(HoldNotActiveError):
